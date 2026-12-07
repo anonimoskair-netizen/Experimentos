@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Blooming Heart</title>
+<link rel="icon" href="imagenes/images.jpeg" type="image/x-icon">
+<style>
+  /* Fondo oscuro y el lienzo centrado, ajustado al tamano de la ventana */
+  html, body { margin: 0; height: 100%; background: #04010a; }
+  body { display: flex; align-items: center; justify-content: center; }
+  canvas {
+    display: block;
+    width: min(100vw, calc(100vh * 1000 / 850));
+    height: auto;
+    aspect-ratio: 1000 / 850;
+  }
+</style>
+</head>
+<body>
+<canvas id="lienzo"></canvas>
+
+<script>
+// ---------------------------------------------------------------
+// Este archivo es una version web del script de Python (turtle).
+// No hace falta editar nada: solo abrir el .html en un navegador.
+// ---------------------------------------------------------------
+const W = 1000, H = 850;
+const canvas = document.getElementById("lienzo");
+const ctx = canvas.getContext("2d");
+
+// Pantalla nitida en monitores de alta resolucion
+const dpr = window.devicePixelRatio || 1;
+canvas.width = W * dpr;
+canvas.height = H * dpr;
+
+// ---------------------------------------------------------------
+// Constantes
+// ---------------------------------------------------------------
+const PALETTE = ["#ffe066", "#ffaa00", "#ff5500", "#ff0066",
+                 "#d400ff", "#8800ff", "#00e5ff", "#ffffff"];
+const GOLDEN_ANGLE = 137.50776 * Math.PI / 180;
+const TOTAL_SEEDS = 650;   // cantidad aproximada de puntos de relleno
+const SCALE = 15;          // tamano del corazon
+const CENTER_Y = 30;       // desplazamiento vertical
+const FILL_SCALE = 0.94;   // el relleno queda un poco dentro del borde
+
+function parametricHeart(t) {
+  const x = 16 * Math.pow(Math.sin(t), 3);
+  const y = 13 * Math.cos(t) - 5 * Math.cos(2 * t)
+          - 2 * Math.cos(3 * t) - Math.cos(4 * t);
+  return [x, y];
+}
+
+// Contorno del corazon como poligono (para saber que puntos caen dentro)
+const HEART_POLY = [];
+for (let k = 0; k < 360; k++) {
+  HEART_POLY.push(parametricHeart(-Math.PI + 2 * Math.PI * k / 360));
+}
+
+function insideHeart(x, y) {
+  let inside = false;
+  const n = HEART_POLY.length;
+  for (let i = 0, j = n - 1; i < n; j = i++) {
+    const [xi, yi] = HEART_POLY[i];
+    const [xj, yj] = HEART_POLY[j];
+    if ((yi > y) !== (yj > y) &&
+        x < (xj - xi) * (y - yi) / (yj - yi) + xi) {
+      inside = !inside;
+    }
+  }
+  return inside;
+}
+
+function polygonAreaCentroid(poly) {
+  let a = 0, cx = 0, cy = 0;
+  const n = poly.length;
+  for (let i = 0; i < n; i++) {
+    const [x0, y0] = poly[i];
+    const [x1, y1] = poly[(i + 1) % n];
+    const cross = x0 * y1 - x1 * y0;
+    a += cross;
+    cx += (x0 + x1) * cross;
+    cy += (y0 + y1) * cross;
+  }
+  a *= 0.5;
+  return [Math.abs(a), cx / (6 * a), cy / (6 * a)];
+}
+
+const clamp01 = v => Math.max(0, Math.min(1, v));
+
+// ---------------------------------------------------------------
+// Rejilla
+// ---------------------------------------------------------------
+function drawLattice() {
+  ctx.strokeStyle = "#160b2e";
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  for (let x = -500; x <= 500; x += 50) {
+    ctx.moveTo(x, -425);
+    ctx.lineTo(x, 425);
+  }
+  for (let y = -400; y <= 400; y += 50) {
+    ctx.moveTo(-500, y);
+    ctx.lineTo(500, y);
+  }
+  ctx.stroke();
+}
+
+// ---------------------------------------------------------------
+// Halo: contornos paralelos con separacion constante
+// ---------------------------------------------------------------
+const HALO_RINGS = 4;
+const HALO_GAP = 22;        // separacion entre anillos (px)
+const HALO_FIRST = 8;       // distancia del primer anillo al corazon (px)
+const HALO_N = 260;         // muestras por mitad
+const TIP_BLEND_FROM = 2.2; // desde aqui las normales giran hacia abajo
+const TIP_Y = -17 * SCALE + CENTER_Y;
+
+function smoothstep(u) {
+  u = clamp01(u);
+  return u * u * (3 - 2 * u);
+}
+
+// Mitad derecha: [x, y, nx, ny] con la normal exterior unitaria
+const RIGHT_HALF = [];
+for (let k = 1; k < HALO_N; k++) {
+  const t = Math.PI * (0.5 - 0.5 * Math.cos(Math.PI * k / HALO_N));
+  const [hx, hy] = parametricHeart(t);
+  const dx = 48 * Math.sin(t) ** 2 * Math.cos(t);
+  const dy = -13 * Math.sin(t) + 10 * Math.sin(2 * t)
+           + 6 * Math.sin(3 * t) + 4 * Math.sin(4 * t);
+  const norm = Math.hypot(dx, dy) || 1;
+  let nx = -dy / norm, ny = dx / norm;
+  const w = smoothstep((t - TIP_BLEND_FROM) / (Math.PI - TIP_BLEND_FROM));
+  nx = nx * (1 - w);
+  ny = ny * (1 - w) - w;
+  const m = Math.hypot(nx, ny) || 1;
+  RIGHT_HALF.push([hx * SCALE, hy * SCALE + CENTER_Y, nx / m, ny / m]);
+}
+
+function haloOutline(d) {
+  let pts = RIGHT_HALF.map(([x, y, nx, ny]) => [x + d * nx, y + d * ny]);
+
+  // recorta lo que cruza el eje central (muesca superior en V limpia)
+  let start = 0;
+  while (start < pts.length && pts[start][0] < 0) start++;
+  if (start > 0 && start < pts.length) {
+    const [x0, y0] = pts[start - 1];
+    const [x1, y1] = pts[start];
+    const r = x1 !== x0 ? -x0 / (x1 - x0) : 0;
+    pts = [[0, y0 + r * (y1 - y0)]].concat(pts.slice(start));
+  } else {
+    pts = pts.slice(start);
+  }
+  if (!pts.length) return [];
+
+  const left = pts.slice().reverse().map(([x, y]) => [-x, y]);
+  return pts.concat([[0, TIP_Y - d]], left);
+}
+
+function drawHalo(pulse) {
+  for (let i = 0; i < HALO_RINGS; i++) {
+    const d = HALO_FIRST + i * HALO_GAP + 1.5 * Math.sin(pulse + i);
+    const outline = haloOutline(d);
+    if (!outline.length) continue;
+    ctx.strokeStyle = PALETTE[(i + 3) % PALETTE.length];
+    ctx.lineWidth = Math.max(1, 3 - i * 0.5);
+    ctx.lineJoin = "round";
+    ctx.beginPath();
+    ctx.moveTo(outline[0][0], outline[0][1]);
+    for (let k = 1; k < outline.length; k++) {
+      ctx.lineTo(outline[k][0], outline[k][1]);
+    }
+    ctx.stroke();
+  }
+}
+
+// ---------------------------------------------------------------
+// Relleno ordenado: espiral de angulo aureo recortada al corazon
+// ---------------------------------------------------------------
+const [AREA, HCX, HCY] = polygonAreaCentroid(HEART_POLY);
+const SPACING = Math.sqrt(AREA / (Math.PI * TOTAL_SEEDS));
+const R_MAX = Math.max(...HEART_POLY.map(([x, y]) => Math.hypot(x - HCX, y - HCY)));
+const CENTER_PX = [HCX * SCALE * FILL_SCALE, HCY * SCALE * FILL_SCALE + CENTER_Y];
+
+const particles = [];
+for (let i = 0; ; i++) {
+  const r = SPACING * Math.sqrt(i + 0.5);
+  if (r > R_MAX + SPACING) break;
+  const a = i * GOLDEN_ANGLE;
+  const hx = HCX + r * Math.cos(a);
+  const hy = HCY + r * Math.sin(a);
+  if (insideHeart(hx, hy)) {
+    const k = particles.length;
+    particles.push({
+      tx: hx * SCALE * FILL_SCALE,
+      ty: hy * SCALE * FILL_SCALE + CENTER_Y,
+      color: PALETTE[k % PALETTE.length],
+      size: 4.0 + 3.5 * ((k * 0.618034) % 1.0),
+      delay: 0.9 * (r / R_MAX),            // florece desde el centro hacia afuera
+      phase: (k * 0.37) % (2 * Math.PI),
+    });
+  }
+}
+
+// ---------------------------------------------------------------
+// Animacion
+// ---------------------------------------------------------------
+const CYCLE = 6.5;          // duracion total de un ciclo (s)
+const GROW = 2.0;           // tiempo que tarda en florecer
+const SHRINK_START = 4.4;   // cuando empieza a recogerse
+const SHRINK = 1.2;         // duracion de la recogida
+
+function renderFrame(elapsed) {
+  // fondo (en coordenadas de pantalla)
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.fillStyle = "#04010a";
+  ctx.fillRect(0, 0, W, H);
+
+  // origen al centro y eje Y hacia arriba, como en turtle
+  ctx.setTransform(dpr, 0, 0, -dpr, W / 2 * dpr, H / 2 * dpr);
+
+  const cycleTime = elapsed % CYCLE;
+  const pulse = elapsed * 2.5;
+
+  drawLattice();
+  drawHalo(pulse);
+
+  const [cx, cy] = CENTER_PX;
+  for (const p of particles) {
+    let grow = clamp01((cycleTime - p.delay) / GROW);
+    grow = 1 - Math.pow(1 - grow, 3);                          // ease-out
+    let shrink = clamp01((cycleTime - SHRINK_START - p.delay * 0.5) / SHRINK);
+    shrink = shrink * shrink;                                  // ease-in
+    const f = grow * (1 - shrink);
+    if (f <= 0.01) continue;
+
+    const wobble = 1.2 * Math.sin(elapsed * 3.0 + p.phase) * f;
+    const x = cx + (p.tx - cx) * f + wobble;
+    const y = cy + (p.ty - cy) * f + wobble * 0.7;
+
+    ctx.fillStyle = p.color;
+    ctx.beginPath();
+    ctx.arc(x, y, Math.max(2.5, p.size * f) / 2, 0, 2 * Math.PI);
+    ctx.fill();
+  }
+}
+
+const t0 = performance.now();
+function loop(now) {
+  renderFrame((now - t0) / 1000);
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
